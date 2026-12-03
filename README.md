@@ -7,8 +7,10 @@ Dựng lại game J2ME **Ninja School 3** (240×320) thành ứng dụng Android
 ## Tính năng
 
 - Chạy **mã game gốc**, không cần giả lập ngoài: bản HP có lớp giả lập MIDP 2.0 riêng (`javax.microedition.*`) vẽ bằng phần mềm rồi phóng to lên màn hình.
-- **Tay cầm cảm ứng đa điểm**: D-pad 8 hướng (vuốt giữ được), nút Đánh / Nhảy, 2 phím mềm, ★ (bình HP), # (bình MP), bàn phím số 0–9 bật/tắt được. Chạm thẳng vào màn game cũng được.
-- Dọc hoặc ngang, tránh tai thỏ, ẩn thanh hệ thống, giữ màn hình sáng, rung khi bấm.
+- **Toàn màn hình ngang**: game được chạy ở độ phân giải rộng theo đúng tỉ lệ màn máy (vd 586×240 cho 2640×1080), thấy rộng hơn bản gốc, không viền đen.
+- **Nút cảm ứng kiểu Ninja School Online**: cần di chuyển 8 hướng, nút kiếm (icon theo vũ khí đang cầm), đánh liên tục, nhảy, đổi vũ khí, bình HP/MP có số lượng, Menu/Quay lại, ⚙.
+- **Chỉnh nút tự do**: kéo để đổi vị trí, 2 ngón hoặc thanh trượt để phóng to/thu nhỏ, độ mờ từng nút, gán 27 chức năng (đánh, combo lên/xuống + đánh, nhảy chéo, phím 0–9...), thêm/nhân bản/xóa nút, về mặc định. Lưu riêng cho ngang/dọc.
+- Tầm nhìn Gần/Vừa/Xa, chế độ dọc, cần di chuyển nổi, tránh tai thỏ, giữ màn sáng, rung khi bấm.
 - Hỗ trợ tay cầm Bluetooth / bàn phím (WASD, J đánh, K nhảy, Q/E phím mềm, 0–9).
 - Nhạc nền MIDI gốc, chỉnh được âm lượng.
 - Lưu game như bản gốc (tự lưu thêm khi app ra nền).

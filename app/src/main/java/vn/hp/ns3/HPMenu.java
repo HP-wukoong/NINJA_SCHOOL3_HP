@@ -30,7 +30,7 @@ import vn.hp.ns3.core.Game;
 final class HPMenu {
     private static final int BG = 0xF2141821, CARD = 0xFF1E2430, ACCENT = 0xFFFFB020, TXT = 0xFFECEFF4, SUB = 0xFF9AA3B2;
 
-    private final Activity act;
+    private final MainActivity act;
     private final GameView view;
     private final SharedPreferences prefs;
     private final Runnable onClosed;
@@ -38,7 +38,7 @@ final class HPMenu {
     private TextView stats;
     private final float dp;
 
-    HPMenu(Activity a, GameView v, SharedPreferences p, Runnable onClosed) {
+    HPMenu(MainActivity a, GameView v, SharedPreferences p, Runnable onClosed) {
         act = a;
         view = v;
         prefs = p;
@@ -150,35 +150,52 @@ final class HPMenu {
         choice(root, "Tốc độ game", new String[]{"Chậm", "Thường", "Nhanh", "Rất nhanh"},
                 new int[]{60, 40, 30, 22}, Cheat.frameMs, v -> Cheat.frameMs = v);
 
-        section(root, "ĐIỀU KHIỂN & HIỂN THỊ");
-        choice(root, "Độ rõ của nút", new String[]{"25%", "40%", "55%", "75%", "100%"},
-                new int[]{25, 40, 55, 75, 100}, Math.round(view.alpha * 100), v -> {
-                    view.alpha = v / 100f; prefs.edit().putInt("alpha", v).apply(); view.invalidate();
-                });
-        toggle(root, "Hiện bàn phím số 0-9 * #", view.showKeypad, v -> {
-            view.showKeypad = v; prefs.edit().putBoolean("keypad", v).apply(); view.relayout();
+        section(root, "NÚT CẢM ỨNG");
+        Button edit = btn("✎  Chỉnh nút: di chuyển · cỡ · độ mờ · gán chức năng", () -> {
+            close();
+            act.startEditMode();
         });
-        toggle(root, "Làm mịn hình (tắt = điểm ảnh sắc nét)", view.smooth, v -> {
-            view.smooth = v; prefs.edit().putBoolean("smooth", v).apply(); view.invalidate();
+        edit.setBackground(round(0xFF2B3A55, 10));
+        root.addView(edit, new LinearLayout.LayoutParams(-1, px(48)));
+        choice(root, "Độ rõ tất cả nút", new String[]{"30%", "50%", "70%", "85%", "100%"},
+                new int[]{30, 50, 70, 85, 100}, Math.round(view.globalAlpha * 100), v -> {
+                    view.globalAlpha = v / 100f; prefs.edit().putInt("galpha", v).apply(); view.invalidate();
+                });
+        toggle(root, "Cần di chuyển nổi (chạm đâu bên trái hiện cần ở đó)", view.floatingStick, v -> {
+            view.floatingStick = v; prefs.edit().putBoolean("float", v).apply();
         });
         toggle(root, "Rung khi bấm nút", view.vibrate, v -> {
             view.vibrate = v; prefs.edit().putBoolean("vibrate", v).apply();
         });
-        choice(root, "Hướng màn hình", new String[]{"Dọc", "Ngang", "Tự xoay"},
-                new int[]{0, 1, 2}, prefs.getInt("orient", 0), v -> {
-                    prefs.edit().putInt("orient", v).apply(); MainActivity.applyOrientation(act, v);
+
+        section(root, "MÀN HÌNH");
+        root.addView(small("Đổi tầm nhìn / hướng màn hình: game tự khởi động lại (tiến trình đã lưu được giữ)."));
+        choice(root, "Tầm nhìn (càng lớn càng thấy xa, nhân vật nhỏ hơn)",
+                new String[]{"Gần · 240", "Vừa · 270", "Xa · 300"},
+                new int[]{240, 270, 300}, prefs.getInt("fov", 240), v -> {
+                    if (v == prefs.getInt("fov", 240)) return;
+                    prefs.edit().putInt("fov", v).commit(); act.restartGame();
                 });
+        choice(root, "Hướng màn hình", new String[]{"Ngang (toàn màn)", "Dọc"},
+                new int[]{0, 1}, prefs.getInt("orient2", 0), v -> {
+                    if (v == prefs.getInt("orient2", 0)) return;
+                    prefs.edit().putInt("orient2", v).commit(); act.restartGame();
+                });
+        toggle(root, "Làm mịn hình (tắt = điểm ảnh sắc nét)", view.smooth, v -> {
+            view.smooth = v; prefs.edit().putBoolean("smooth", v).apply(); view.invalidate();
+        });
         choice(root, "Âm lượng nhạc", new String[]{"Tắt", "25%", "50%", "75%", "100%", "Theo game"},
                 new int[]{0, 25, 50, 75, 100, -1}, prefs.getInt("vol", -1), v -> {
                     prefs.edit().putInt("vol", v).apply(); Manager.masterVolume = v; Manager.Registry.refreshVolume();
                 });
 
         section(root, "HƯỚNG DẪN");
-        root.addView(small("• D-pad: di chuyển · Đánh: phím 5/OK · Nhảy: phím lên\n"
-                + "• ★ dùng bình HP, # dùng bình MP · Menu/Phải: 2 phím mềm\n"
-                + "• Chạm thẳng vào màn hình game cũng được (menu, hộp thoại)\n"
-                + "• Có hỗ trợ tay cầm Bluetooth và bàn phím (WASD, J, K, Q, E)\n"
-                + "• Mã gốc của game: bấm số rồi # (ví dụ 1589# mở bản đồ)"));
+        root.addView(small("• Cần bên trái: di chuyển (đẩy lên = nhảy, xuống = ngồi)\n"
+                + "• Nút kiếm lớn: đánh · ×3: đánh liên tục khi giữ · ⇄: đổi vũ khí\n"
+                + "• Bình đỏ/xanh: dùng bình HP/MP (số = số bình còn)\n"
+                + "• ≡ Menu / Chọn · ↶ Bản đồ / Quay lại · ⚙ mở bảng này\n"
+                + "• Ở menu game: cần = chọn mục, nút kiếm = OK\n"
+                + "• Có hỗ trợ tay cầm Bluetooth và bàn phím (WASD, J, K, Q, E)"));
 
         Button close = btn("▶  TIẾP TỤC CHƠI", this::close);
         close.setTextSize(16);

@@ -8,7 +8,13 @@ import javax.microedition.lcdui.Displayable;
 
 /** Luồng sự kiện MIDP: phím, chạm và vẽ được xử lý tuần tự như máy thật. */
 public final class EventLoop implements Runnable {
-    public static final int W = 240, H = 320;
+    /** Độ phân giải màn game. Mặc định 240x320 (gốc); bản HP dùng màn ngang rộng. Đặt trước khi start. */
+    public static int W = 240, H = 320;
+
+    public static void configure(int w, int h) {
+        W = w;
+        H = h;
+    }
 
     private static final EventLoop INSTANCE = new EventLoop();
     public static EventLoop get() { return INSTANCE; }
@@ -20,12 +26,13 @@ public final class EventLoop implements Runnable {
     private final Object paintLock = new Object();
     private volatile boolean paintPending;
     private long paintsDone;
-    public final int[] frame = new int[W * H];
-    private final javax.microedition.lcdui.Graphics g =
-            javax.microedition.lcdui.Graphics.forBuffer(frame, W, H);
+    public int[] frame;
+    private javax.microedition.lcdui.Graphics g;
 
     public synchronized void start() {
         if (thread != null) return;
+        frame = new int[W * H];
+        g = javax.microedition.lcdui.Graphics.forBuffer(frame, W, H);
         thread = new Thread(this, "MIDP-Event");
         thread.setDaemon(true);
         thread.start();

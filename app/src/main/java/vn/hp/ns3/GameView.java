@@ -2,83 +2,96 @@ package vn.hp.ns3;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.SparseArray;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.WindowInsets;
 
-import java.util.ArrayList;
+import java.io.InputStream;
+import java.util.HashMap;
 
 import vn.hp.ns3.core.EventLoop;
+import vn.hp.ns3.core.Game;
 
-/** Màn hình game + tay cầm cảm ứng đa điểm. */
+/** Màn game toàn màn hình + lớp nút cảm ứng tùy biến (kiểu Ninja School Online). */
 final class GameView extends View {
-    interface Listener { void onOpenMenu(); }
+    interface Listener {
+        void onOpenMenu();
+        void onSelect(Controls.Ctl c);
+    }
 
-    static final int K_UP = -1, K_DOWN = -2, K_LEFT = -3, K_RIGHT = -4, K_FIRE = -5, K_SL = -6, K_SR = -7;
+    static final int K_UP = -1, K_DOWN = -2, K_LEFT = -3, K_RIGHT = -4;
 
-    private final Bitmap screen = Bitmap.createBitmap(EventLoop.W, EventLoop.H, Bitmap.Config.ARGB_8888);
-    private final int[] pending = new int[EventLoop.W * EventLoop.H];
+    private Bitmap screen;
+    private int[] pending;
     private boolean hasPending;
-    private final Rect src = new Rect(0, 0, EventLoop.W, EventLoop.H);
+    private final Rect src = new Rect();
     private final RectF gameRect = new RectF();
     private final Paint bmpPaint = new Paint();
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint ps = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint spr = new Paint();
     private final Listener listener;
+    private final Handler main = new Handler(Looper.getMainLooper());
 
-    // ---- tùy chọn ----
+    Controls controls;
+    float globalAlpha = 0.85f;
     boolean smooth;
-    float alpha = 0.55f;
-    boolean showKeypad = true;
     boolean vibrate = true;
+    boolean floatingStick;
+    boolean editMode;
+    Controls.Ctl selected;
 
-    // ---- bố cục ----
-    private float dpadX, dpadY, dpadR;
-    private final ArrayList<Btn> buttons = new ArrayList<>();
-    private int insetTop, insetBottom, insetLeft, insetRight;
-
-    // ---- trạng thái chạm ----
-    private final SparseArray<int[]> pointerKeys = new SparseArray<>();
-    private final SparseArray<Btn> pointerBtn = new SparseArray<>();
-    private final int[] keyCount = new int[128];
+    private final SparseArray<Controls.Ctl> owner = new SparseArray<>();
+    private final SparseArray<int[]> stickKeys = new SparseArray<>();
+    private final int[] keyCount = new int[64];
     private int gamePointer = -1;
+    private float dragDx, dragDy;
+    private int pinchA = -1, pinchB = -1;
+    private float pinchStart, pinchSize;
 
-    static final class Btn {
-        final String label;
-        final int key; // 0 = nút đặc biệt
-        final int special; // 1 = menu HP, 2 = bật/tắt bàn phím số
-        final RectF r = new RectF();
-        final boolean round;
-        boolean down;
-        Btn(String label, int key, int special, boolean round) {
-            this.label = label; this.key = key; this.special = special; this.round = round;
-        }
-    }
+    private final HashMap<String, Bitmap> sprites = new HashMap<>();
+    private long lastInfo;
+    private int hpCount, mpCount, weaponIcon = 1;
 
     GameView(Context c, Listener l) {
         super(c);
         listener = l;
         setFocusable(true);
         setFocusableInTouchMode(true);
-        stroke.setStyle(Paint.Style.STROKE);
-        text.setTextAlign(Paint.Align.CENTER);
-        text.setColor(Color.WHITE);
-        text.setFakeBoldText(true);
-        setBackgroundColor(0xFF0B0D12);
+        setBackgroundColor(Color.BLACK);
+        txt.setTextAlign(Paint.Align.CENTER);
+        txt.setFakeBoldText(true);
+        ps.setStyle(Paint.Style.STROKE);
+        spr.setFilterBitmap(false);
+    }
+
+    void initScreen(int w, int h) {
+        screen = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        pending = new int[w * h];
+        src.set(0, 0, w, h);
+        layoutGame(getWidth(), getHeight());
     }
 
     // ================= khung hình =================
     void submit(int[] frame, int w, int h) {
-        synchronized (pending) {
+        if (pending == null || pending.length != frame.length) return;
+        synchronized (this) {
             System.arraycopy(frame, 0, pending, 0, pending.length);
             hasPending = true;
         }
@@ -86,202 +99,307 @@ final class GameView extends View {
     }
 
     @Override
-    public WindowInsets onApplyWindowInsets(WindowInsets in) {
-        int t = in.getSystemWindowInsetTop(), b = in.getSystemWindowInsetBottom();
-        int l = in.getSystemWindowInsetLeft(), r = in.getSystemWindowInsetRight();
-        if (android.os.Build.VERSION.SDK_INT >= 28 && in.getDisplayCutout() != null) {
-            t = Math.max(t, in.getDisplayCutout().getSafeInsetTop());
-            l = Math.max(l, in.getDisplayCutout().getSafeInsetLeft());
-            r = Math.max(r, in.getDisplayCutout().getSafeInsetRight());
-        }
-        insetTop = t; insetBottom = b; insetLeft = l; insetRight = r;
-        layoutControls(getWidth(), getHeight());
-        return in;
-    }
-
-    @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
-        layoutControls(w, h);
+        layoutGame(w, h);
     }
 
-    void relayout() {
-        layoutControls(getWidth(), getHeight());
-        invalidate();
+    private void layoutGame(int w, int h) {
+        if (screen == null || w == 0) return;
+        float s = Math.min(w / (float) screen.getWidth(), h / (float) screen.getHeight());
+        float gw = screen.getWidth() * s, gh = screen.getHeight() * s;
+        gameRect.set((w - gw) / 2f, (h - gh) / 2f, (w + gw) / 2f, (h + gh) / 2f);
     }
 
-    private void layoutControls(int w, int h) {
-        if (w == 0 || h == 0) return;
-        buttons.clear();
-        float dp = getResources().getDisplayMetrics().density;
-        boolean portrait = h >= w;
-        if (portrait) {
-            float availH = h - insetTop - insetBottom;
-            float s = Math.min(w / 240f, availH * 0.56f / 320f);
-            float gw = 240 * s, gh = 320 * s;
-            float left = (w - gw) / 2f, top = insetTop + 4 * dp;
-            gameRect.set(left, top, left + gw, top + gh);
-
-            float ctop = gameRect.bottom + 6 * dp, cbot = h - insetBottom - 8 * dp;
-            float ch = cbot - ctop;
-            // hàng phím mềm + nút HP
-            float rowH = Math.min(44 * dp, ch * 0.11f);
-            float bw = (w - 16 * dp) / 5f;
-            addBtn("Menu", K_SL, 0, 8 * dp, ctop, bw, rowH);
-            addBtn("★ HP", 42, 0, 8 * dp + bw, ctop, bw, rowH);
-            addBtn("⚙ HP", 0, 1, 8 * dp + bw * 2, ctop, bw, rowH);
-            addBtn("# MP", 35, 0, 8 * dp + bw * 3, ctop, bw, rowH);
-            addBtn("Phải", K_SR, 0, 8 * dp + bw * 4, ctop, bw, rowH);
-            float y = ctop + rowH + 6 * dp;
-            if (showKeypad) {
-                String[] k = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "*", "#"};
-                int[] kc = {49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 42, 35};
-                float kw = (w - 16 * dp) / 6f, kh = Math.min(38 * dp, ch * 0.09f);
-                for (int i = 0; i < 12; i++) {
-                    addBtn(k[i], kc[i], 0, 8 * dp + (i % 6) * kw, y + (i / 6) * kh, kw, kh);
-                }
-                y += kh * 2 + 6 * dp;
-            } else {
-                addBtn("123", 0, 2, w - 8 * dp - bw, y, bw, rowH * 0.8f);
-                y += rowH * 0.8f + 6 * dp;
-            }
-            float rest = cbot - y;
-            dpadR = Math.min(w * 0.22f, rest * 0.46f);
-            dpadX = 14 * dp + dpadR;
-            dpadY = y + rest / 2f;
-            float br = Math.min(w * 0.11f, rest * 0.25f);
-            float fx = w - 18 * dp - br, fy = dpadY + br * 0.45f;
-            addRound("Đánh", K_FIRE, 0, fx, fy, br * 1.15f);
-            addRound("Nhảy", K_UP, 0, fx - br * 2.3f, fy + br * 0.35f, br * 0.9f);
-            if (showKeypad) addRound("Ẩn số", 0, 2, fx - br * 0.6f, fy - br * 2.2f, br * 0.6f);
-            else addRound("5", 53, 0, fx - br * 0.6f, fy - br * 2.2f, br * 0.6f);
-        } else {
-            float availH = h - insetTop - insetBottom;
-            float s = availH / 320f;
-            float gw = 240 * s, gh = 320 * s;
-            float left = (w - gw) / 2f, top = insetTop;
-            gameRect.set(left, top, left + gw, top + gh);
-            float sideL = insetLeft + 6 * dp, sideW = gameRect.left - sideL - 6 * dp;
-            float sideR = gameRect.right + 6 * dp, sideRW = w - insetRight - 6 * dp - sideR;
-            float bh = Math.min(42 * dp, h * 0.1f);
-            addBtn("Menu", K_SL, 0, sideL, insetTop + 6 * dp, sideW / 2f, bh);
-            addBtn("★ HP", 42, 0, sideL + sideW / 2f, insetTop + 6 * dp, sideW / 2f, bh);
-            addBtn("# MP", 35, 0, sideR, insetTop + 6 * dp, sideRW / 2f, bh);
-            addBtn("Phải", K_SR, 0, sideR + sideRW / 2f, insetTop + 6 * dp, sideRW / 2f, bh);
-            addBtn("⚙ HP", 0, 1, sideR + sideRW / 2f, insetTop + 12 * dp + bh, sideRW / 2f, bh);
-            addBtn(showKeypad ? "Ẩn số" : "123", 0, 2, sideR, insetTop + 12 * dp + bh, sideRW / 2f, bh);
-            if (showKeypad) {
-                String[] k = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"};
-                int[] kc = {49, 50, 51, 52, 53, 54, 55, 56, 57, 42, 48, 35};
-                float kw = sideW / 3f, kh = Math.min(34 * dp, h * 0.08f);
-                float ky = insetTop + 12 * dp + bh;
-                for (int i = 0; i < 12; i++) addBtn(k[i], kc[i], 0, sideL + (i % 3) * kw, ky + (i / 3) * kh, kw, kh);
-            }
-            dpadR = Math.min(sideW * 0.42f, h * 0.22f);
-            dpadX = sideL + sideW / 2f;
-            dpadY = h - insetBottom - 12 * dp - dpadR;
-            float br = Math.min(sideRW * 0.2f, h * 0.11f);
-            float fx = sideR + sideRW - br * 1.3f, fy = h - insetBottom - 14 * dp - br * 1.6f;
-            addRound("Đánh", K_FIRE, 0, fx, fy, br * 1.15f);
-            addRound("Nhảy", K_UP, 0, fx - br * 2.4f, fy + br * 0.5f, br * 0.9f);
-            addRound("5", 53, 0, fx - br * 1.2f, fy - br * 2.1f, br * 0.6f);
-        }
-    }
-
-    private Btn addBtn(String l, int key, int special, float x, float y, float w, float h) {
-        float dp = getResources().getDisplayMetrics().density;
-        Btn b = new Btn(l, key, special, false);
-        b.r.set(x + 2 * dp, y + 2 * dp, x + w - 2 * dp, y + h - 2 * dp);
-        buttons.add(b);
-        return b;
-    }
-
-    private Btn addRound(String l, int key, int special, float cx, float cy, float r) {
-        Btn b = new Btn(l, key, special, true);
-        b.r.set(cx - r, cy - r, cx + r, cy + r);
-        buttons.add(b);
-        return b;
-    }
+    float aspect() { return getHeight() == 0 ? 2f : getWidth() / (float) getHeight(); }
+    private float shortSide() { return Math.min(getWidth(), getHeight()); }
+    private float cxPx(Controls.Ctl c) { return c.cx * getWidth(); }
+    private float cyPx(Controls.Ctl c) { return c.cy * getHeight(); }
+    private float rPx(Controls.Ctl c) { return c.size * shortSide() / 2f; }
 
     // ================= vẽ =================
     @Override
     protected void onDraw(Canvas c) {
-        synchronized (pending) {
+        if (screen == null) return;
+        synchronized (this) {
             if (hasPending) {
-                screen.setPixels(pending, 0, EventLoop.W, 0, 0, EventLoop.W, EventLoop.H);
+                screen.setPixels(pending, 0, screen.getWidth(), 0, 0, screen.getWidth(), screen.getHeight());
                 hasPending = false;
             }
         }
         bmpPaint.setFilterBitmap(smooth);
         c.drawBitmap(screen, src, gameRect, bmpPaint);
-
-        float dp = getResources().getDisplayMetrics().density;
-        int a = (int) (alpha * 255);
-        // D-pad
-        fill.setColor(Color.argb((int) (a * 0.55f), 30, 36, 52));
-        c.drawCircle(dpadX, dpadY, dpadR, fill);
-        stroke.setStrokeWidth(2 * dp);
-        stroke.setColor(Color.argb(a, 255, 196, 64));
-        c.drawCircle(dpadX, dpadY, dpadR, stroke);
-        drawArrow(c, 0, isDown(K_RIGHT), a);
-        drawArrow(c, 1, isDown(K_UP), a);
-        drawArrow(c, 2, isDown(K_LEFT), a);
-        drawArrow(c, 3, isDown(K_DOWN), a);
-        fill.setColor(Color.argb(a, 255, 196, 64));
-        c.drawCircle(dpadX, dpadY, dpadR * 0.12f, fill);
-
-        for (Btn b : buttons) {
-            boolean dn = b.down || (b.key != 0 && isDown(b.key));
-            if (b.special == 1) fill.setColor(dn ? Color.argb(a, 255, 120, 40) : Color.argb(a, 200, 60, 20));
-            else if (b.key == K_FIRE) fill.setColor(dn ? Color.argb(a, 255, 90, 90) : Color.argb(a, 200, 40, 50));
-            else if (b.key == K_UP && b.round) fill.setColor(dn ? Color.argb(a, 90, 180, 255) : Color.argb(a, 40, 110, 210));
-            else fill.setColor(dn ? Color.argb(a, 120, 130, 150) : Color.argb((int) (a * 0.8f), 40, 46, 62));
-            stroke.setColor(Color.argb(a, 255, 255, 255));
-            stroke.setStrokeWidth(1.2f * dp);
-            if (b.round) {
-                c.drawCircle(b.r.centerX(), b.r.centerY(), b.r.width() / 2f, fill);
-                c.drawCircle(b.r.centerX(), b.r.centerY(), b.r.width() / 2f, stroke);
-            } else {
-                c.drawRoundRect(b.r, 8 * dp, 8 * dp, fill);
-                c.drawRoundRect(b.r, 8 * dp, 8 * dp, stroke);
-            }
-            text.setTextSize(Math.min(b.r.height() * 0.42f, 18 * dp));
-            text.setColor(Color.argb(Math.min(255, a + 90), 255, 255, 255));
-            c.drawText(b.label, b.r.centerX(), b.r.centerY() + text.getTextSize() * 0.36f, text);
+        if (controls == null) return;
+        refreshInfo();
+        for (Controls.Ctl k : controls.list) {
+            int a = (int) (255 * Math.max(0.08f, Math.min(1f, k.alpha * globalAlpha)));
+            if (editMode) a = Math.max(a, 150);
+            float r = rPx(k) * 1.3f;
+            int save = c.saveLayerAlpha(cxPx(k) - r, cyPx(k) - r, cxPx(k) + r, cyPx(k) + r, a);
+            if (k.joystick) drawStick(c, k);
+            else drawButton(c, k);
+            c.restoreToCount(save);
+            if (editMode) drawEditMark(c, k);
+        }
+        if (editMode) {
+            txt.setTextSize(dp(13));
+            txt.setColor(0xFFFFC107);
+            txt.setShadowLayer(dp(3), 0, 0, Color.BLACK);
+            c.drawText("Kéo để di chuyển · Chạm để chọn · Hai ngón để phóng to / thu nhỏ",
+                    getWidth() / 2f, getHeight() * 0.42f, txt);
+            txt.clearShadowLayer();
         }
     }
 
-    private void drawArrow(Canvas c, int dir, boolean down, int a) {
-        double ang = Math.toRadians(-dir * 90);
-        float d = dpadR * 0.62f, s = dpadR * 0.2f;
-        float cx = dpadX + (float) Math.cos(ang) * d, cy = dpadY + (float) Math.sin(ang) * d;
-        fill.setColor(down ? Color.argb(255, 255, 210, 90) : Color.argb(a, 230, 230, 240));
-        android.graphics.Path p = new android.graphics.Path();
-        p.moveTo(cx + (float) Math.cos(ang) * s, cy + (float) Math.sin(ang) * s);
-        p.lineTo(cx + (float) Math.cos(ang + 2.4) * s, cy + (float) Math.sin(ang + 2.4) * s);
-        p.lineTo(cx + (float) Math.cos(ang - 2.4) * s, cy + (float) Math.sin(ang - 2.4) * s);
-        p.close();
-        c.drawPath(p, fill);
+    private void drawEditMark(Canvas c, Controls.Ctl k) {
+        ps.setShader(null);
+        ps.setStrokeWidth(dp(2));
+        ps.setColor(k == selected ? 0xFFFFC107 : 0x99FFFFFF);
+        ps.setPathEffect(k == selected ? null : new DashPathEffect(new float[]{dp(6), dp(5)}, 0));
+        c.drawCircle(cxPx(k), cyPx(k), rPx(k) + dp(5), ps);
+        ps.setPathEffect(null);
+        txt.setTextSize(dp(11));
+        txt.setColor(Color.WHITE);
+        txt.setShadowLayer(dp(2), 0, 0, Color.BLACK);
+        String n = k.joystick ? "Di chuyển" : Controls.func(k.func).name;
+        c.drawText(n, cxPx(k), cyPx(k) + rPx(k) + dp(18), txt);
+        txt.clearShadowLayer();
     }
 
+    private void refreshInfo() {
+        long now = System.currentTimeMillis();
+        if (now - lastInfo < 400) return;
+        lastInfo = now;
+        try {
+            int[][] bl = (int[][]) Game.get("q", "bl");
+            if (bl != null) {
+                hpCount = bl[0][0] + bl[0][1] + bl[0][2];
+                mpCount = bl[0][3] + bl[0][4] + bl[0][5];
+            }
+            int af = Game.getInt("h", "af");
+            int[] aT = (int[]) Game.get("q", "aT"), aS = (int[]) Game.get("q", "aS");
+            if (aT != null && aS != null) {
+                for (int i = 0; i < aT.length; i++) if (aT[i] == af && aS[i] >= 0) { weaponIcon = aS[i]; break; }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private void bronzeDisc(Canvas c, float x, float y, float r, boolean down) {
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(new RadialGradient(x, y - r * 0.3f, r * 1.2f,
+                down ? new int[]{0xFF4A5E70, 0xFF1C2834} : new int[]{0xFF2E3B48, 0xFF0D141B},
+                null, Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, r, p);
+        p.setShader(null);
+        float rim = Math.max(dp(2), r * 0.09f);
+        ps.setStrokeWidth(rim);
+        ps.setShader(new LinearGradient(x, y - r, x, y + r,
+                new int[]{0xFFF3D592, 0xFFB07A2E, 0xFF6B4416}, null, Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, r - rim / 2f, ps);
+        ps.setShader(null);
+        ps.setStrokeWidth(Math.max(1, rim * 0.3f));
+        ps.setColor(0xAA000000);
+        c.drawCircle(x, y, r - rim * 1.1f, ps);
+        if (down) {
+            p.setColor(0x33FFE6A0);
+            c.drawCircle(x, y, r * 0.92f, p);
+        }
+    }
+
+    private void drawButton(Canvas c, Controls.Ctl k) {
+        float x = cxPx(k), y = cyPx(k), r = rPx(k) * (k.down ? 0.94f : 1f);
+        Controls.Func f = Controls.func(k.func);
+        bronzeDisc(c, x, y, r, k.down);
+        float ir = r * 0.62f;
+        switch (f.id) {
+            case "attack":
+            case "turbo":
+            case "up_attack":
+            case "down_attack":
+                drawSprite(c, sprite("u/wpt" + Math.max(0, Math.min(6, weaponIcon)) + ".png"), x, y, ir * 1.5f);
+                if (f.turbo) badge(c, x + r * 0.45f, y + r * 0.55f, r, "×3");
+                if (f.id.equals("up_attack")) arrow(c, x - r * 0.42f, y - r * 0.42f, r * 0.24f, 90);
+                if (f.id.equals("down_attack")) arrow(c, x - r * 0.42f, y + r * 0.42f, r * 0.24f, 270);
+                break;
+            case "weapon":
+                drawSprite(c, sprite("u/fi.png"), x, y, ir * 1.3f);
+                badge(c, x + r * 0.45f, y + r * 0.55f, r, "⇄");
+                break;
+            case "hp":
+                drawPotion(c, sprite("i/pt0.png"), x, y, ir);
+                badge(c, x + r * 0.42f, y + r * 0.55f, r, String.valueOf(hpCount));
+                break;
+            case "mp":
+                drawPotion(c, sprite("i/pt1.png"), x, y, ir);
+                badge(c, x + r * 0.42f, y + r * 0.55f, r, String.valueOf(mpCount));
+                break;
+            case "jump": chevrons(c, x, y, ir, 90); break;
+            case "down": chevrons(c, x, y, ir, 270); break;
+            case "jump_l": arrow(c, x, y, ir * 0.7f, 135); break;
+            case "jump_r": arrow(c, x, y, ir * 0.7f, 45); break;
+            case "left": arrow(c, x, y, ir * 0.7f, 180); break;
+            case "right": arrow(c, x, y, ir * 0.7f, 0); break;
+            case "up": arrow(c, x, y, ir * 0.7f, 90); break;
+            case "menu": hamburger(c, x, y, ir * 0.75f); break;
+            case "back": backArrow(c, x, y, ir * 0.75f); break;
+            case "panel": gear(c, x, y, ir * 0.72f); break;
+            default:
+                txt.setTextSize(ir * 1.2f);
+                txt.setColor(0xFFF3D592);
+                c.drawText(f.name.replace("Phím ", ""), x, y + ir * 0.42f, txt);
+        }
+    }
+
+    private void drawStick(Canvas c, Controls.Ctl k) {
+        float x = cxPx(k), y = cyPx(k), r = rPx(k);
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(new RadialGradient(x, y, r, new int[]{0xCC0E2A33, 0xEE0A1218}, null, Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, r, p);
+        p.setShader(null);
+        ps.setStrokeWidth(Math.max(dp(2), r * 0.05f));
+        ps.setShader(new LinearGradient(x, y - r, x, y + r,
+                new int[]{0xFFF3D592, 0xFFB07A2E, 0xFF6B4416}, null, Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, r * 0.97f, ps);
+        ps.setShader(null);
+        ps.setStrokeWidth(Math.max(1, r * 0.015f));
+        ps.setColor(0x6650D0E0);
+        c.drawCircle(x, y, r * 0.72f, ps);
+        for (int i = 0; i < 4; i++) {
+            boolean on = (i == 0 && isDown(K_RIGHT)) || (i == 1 && isDown(K_UP))
+                    || (i == 2 && isDown(K_LEFT)) || (i == 3 && isDown(K_DOWN));
+            double a = Math.toRadians(-i * 90);
+            float ax = x + (float) Math.cos(a) * r * 0.84f, ay = y + (float) Math.sin(a) * r * 0.84f;
+            p.setColor(on ? 0xFFFFE08A : 0xFFB89A62);
+            Path t = new Path();
+            float s = r * 0.12f;
+            t.moveTo(ax + (float) Math.cos(a) * s, ay + (float) Math.sin(a) * s);
+            t.lineTo(ax + (float) Math.cos(a + 2.3) * s, ay + (float) Math.sin(a + 2.3) * s);
+            t.lineTo(ax + (float) Math.cos(a - 2.3) * s, ay + (float) Math.sin(a - 2.3) * s);
+            t.close();
+            c.drawPath(t, p);
+        }
+        float kx = k.down ? k.knobX : x, ky = k.down ? k.knobY : y;
+        bronzeDisc(c, kx, ky, r * 0.36f, k.down);
+        drawSprite(c, sprite("u/fi.png"), kx, ky, r * 0.36f);
+    }
+
+    private void drawSprite(Canvas c, Bitmap b, float x, float y, float box) {
+        if (b == null) return;
+        float s = box / Math.max(b.getWidth(), b.getHeight());
+        float w = b.getWidth() * s, h = b.getHeight() * s;
+        c.drawBitmap(b, null, new RectF(x - w / 2f, y - h / 2f, x + w / 2f, y + h / 2f), spr);
+    }
+
+    /** Ảnh bình: dải 3 khung 13x15, lấy khung to nhất. */
+    private void drawPotion(Canvas c, Bitmap b, float x, float y, float box) {
+        if (b == null) return;
+        Rect s = new Rect(0, 30, 13, 45);
+        float sc = box * 1.25f / 15f;
+        c.drawBitmap(b, s, new RectF(x - 6.5f * sc, y - 7.5f * sc, x + 6.5f * sc, y + 7.5f * sc), spr);
+    }
+
+    private void badge(Canvas c, float x, float y, float r, String t) {
+        txt.setTextSize(Math.max(dp(9), r * 0.36f));
+        txt.setStyle(Paint.Style.STROKE);
+        txt.setStrokeWidth(dp(3));
+        txt.setColor(0xFF000000);
+        c.drawText(t, x, y, txt);
+        txt.setStyle(Paint.Style.FILL);
+        txt.setColor(Color.WHITE);
+        c.drawText(t, x, y, txt);
+    }
+
+    private void glyphPaint() {
+        ps.setShader(null);
+        ps.setColor(0xFFF3D592);
+        ps.setStrokeCap(Paint.Cap.ROUND);
+        ps.setStrokeJoin(Paint.Join.ROUND);
+    }
+
+    private void chevrons(Canvas c, float x, float y, float r, int deg) {
+        glyphPaint();
+        ps.setStrokeWidth(r * 0.2f);
+        double a = Math.toRadians(-deg);
+        for (int i = 0; i < 2; i++) {
+            float off = (i == 0 ? -0.22f : 0.22f) * r;
+            float cx = x - (float) Math.cos(a) * off, cy = y - (float) Math.sin(a) * off;
+            Path t = new Path();
+            t.moveTo(cx + (float) Math.cos(a + 2.3) * r * 0.55f, cy + (float) Math.sin(a + 2.3) * r * 0.55f);
+            t.lineTo(cx + (float) Math.cos(a) * r * 0.2f, cy + (float) Math.sin(a) * r * 0.2f);
+            t.lineTo(cx + (float) Math.cos(a - 2.3) * r * 0.55f, cy + (float) Math.sin(a - 2.3) * r * 0.55f);
+            c.drawPath(t, ps);
+        }
+    }
+
+    private void arrow(Canvas c, float x, float y, float r, int deg) {
+        glyphPaint();
+        ps.setStrokeWidth(Math.max(dp(1.5f), r * 0.22f));
+        double a = Math.toRadians(-deg);
+        float hx = x + (float) Math.cos(a) * r, hy = y + (float) Math.sin(a) * r;
+        c.drawLine(x - (float) Math.cos(a) * r, y - (float) Math.sin(a) * r, hx, hy, ps);
+        Path t = new Path();
+        t.moveTo(hx + (float) Math.cos(a + 2.5) * r * 0.6f, hy + (float) Math.sin(a + 2.5) * r * 0.6f);
+        t.lineTo(hx, hy);
+        t.lineTo(hx + (float) Math.cos(a - 2.5) * r * 0.6f, hy + (float) Math.sin(a - 2.5) * r * 0.6f);
+        c.drawPath(t, ps);
+    }
+
+    private void hamburger(Canvas c, float x, float y, float r) {
+        glyphPaint();
+        ps.setStrokeWidth(r * 0.24f);
+        for (int i = -1; i <= 1; i++) c.drawLine(x - r * 0.75f, y + i * r * 0.55f, x + r * 0.75f, y + i * r * 0.55f, ps);
+    }
+
+    private void backArrow(Canvas c, float x, float y, float r) {
+        glyphPaint();
+        ps.setStrokeWidth(r * 0.22f);
+        RectF o = new RectF(x - r * 0.7f, y - r * 0.55f, x + r * 0.8f, y + r * 0.85f);
+        c.drawArc(o, 200, 250, false, ps);
+        float hx = x - r * 0.62f, hy = y - r * 0.05f;
+        c.drawLine(hx, hy, hx - r * 0.05f, hy - r * 0.55f, ps);
+        c.drawLine(hx, hy, hx + r * 0.5f, hy - r * 0.15f, ps);
+    }
+
+    private void gear(Canvas c, float x, float y, float r) {
+        glyphPaint();
+        ps.setStrokeWidth(r * 0.22f);
+        c.drawCircle(x, y, r * 0.55f, ps);
+        for (int i = 0; i < 8; i++) {
+            double a = Math.toRadians(i * 45);
+            c.drawLine(x + (float) Math.cos(a) * r * 0.75f, y + (float) Math.sin(a) * r * 0.75f,
+                    x + (float) Math.cos(a) * r, y + (float) Math.sin(a) * r, ps);
+        }
+        p.setColor(0xFFF3D592);
+        c.drawCircle(x, y, r * 0.16f, p);
+    }
+
+    private Bitmap sprite(String path) {
+        if (sprites.containsKey(path)) return sprites.get(path);
+        Bitmap b = null;
+        try (InputStream in = getContext().getAssets().open("game/" + path)) {
+            b = BitmapFactory.decodeStream(in);
+        } catch (Exception ignored) { }
+        sprites.put(path, b);
+        return b;
+    }
+
+    private float dp(float v) { return v * getResources().getDisplayMetrics().density; }
+
+    // ================= phím =================
     private boolean isDown(int key) {
         int i = idx(key);
         return i >= 0 && keyCount[i] > 0;
     }
 
     private static int idx(int key) {
-        if (key < 0 && key >= -10) return -key;          // 1..10
-        if (key >= 35 && key <= 57) return 20 + key - 35; // 20..42
+        if (key < 0 && key >= -10) return -key;
+        if (key >= 35 && key <= 57) return 11 + key - 35;
         return -1;
     }
 
-    // ================= phím =================
     private void press(int key) {
         int i = idx(key);
         if (i < 0) return;
-        if (keyCount[i]++ == 0) {
-            EventLoop.get().keyDown(key);
-            if (vibrate) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        }
+        if (keyCount[i]++ == 0) EventLoop.get().keyDown(key);
     }
 
     private void release(int key) {
@@ -291,22 +409,77 @@ final class GameView extends View {
     }
 
     void releaseAll() {
-        for (int i = 0; i < pointerKeys.size(); i++) for (int k : pointerKeys.valueAt(i)) release(k);
-        pointerKeys.clear();
-        for (int i = 0; i < pointerBtn.size(); i++) {
-            Btn b = pointerBtn.valueAt(i);
-            b.down = false;
-            if (b.key != 0) release(b.key);
+        for (int i = owner.size() - 1; i >= 0; i--) endControl(owner.valueAt(i), owner.keyAt(i), true);
+        owner.clear();
+        stickKeys.clear();
+        for (int i = 0; i < keyCount.length; i++) {
+            if (keyCount[i] > 0) {
+                int key = i <= 10 ? -i : i - 11 + 35;
+                EventLoop.get().keyUp(key);
+            }
+            keyCount[i] = 0;
         }
-        pointerBtn.clear();
+        if (controls != null) for (Controls.Ctl k : controls.list) k.down = false;
+        stopTurbo();
         invalidate();
     }
 
-    private int[] dpadKeys(float x, float y) {
-        float dx = x - dpadX, dy = y - dpadY;
-        float dist = (float) Math.hypot(dx, dy);
-        if (dist < dpadR * 0.18f) return new int[0];
-        double ang = Math.toDegrees(Math.atan2(-dy, dx));
+    private void haptic() {
+        if (vibrate) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+    }
+
+    // ---- đánh liên tục ----
+    private boolean turboOn, turboPhase;
+    private final Runnable turboTick = new Runnable() {
+        @Override public void run() {
+            if (!turboOn) return;
+            if (turboPhase) EventLoop.get().keyUp(-5); else EventLoop.get().keyDown(-5);
+            turboPhase = !turboPhase;
+            main.postDelayed(this, 60);
+        }
+    };
+
+    private void stopTurbo() {
+        if (!turboOn) return;
+        turboOn = false;
+        main.removeCallbacks(turboTick);
+        if (turboPhase) EventLoop.get().keyUp(-5);
+        turboPhase = false;
+    }
+
+    // ================= chạm =================
+    private Controls.Ctl hit(float x, float y) {
+        if (controls == null) return null;
+        Controls.Ctl best = null;
+        float bestD = Float.MAX_VALUE;
+        for (Controls.Ctl k : controls.list) {
+            float d = (float) Math.hypot(x - cxPx(k), y - cyPx(k));
+            float lim = rPx(k) * (k.joystick ? 1.25f : 1.1f) + dp(4);
+            if (d <= lim && d / lim < bestD) { best = k; bestD = d / lim; }
+        }
+        if (best == null && floatingStick && !editMode
+                && x < getWidth() * 0.42f && y > getHeight() * 0.3f) {
+            for (Controls.Ctl k : controls.list) {
+                if (k.joystick && !k.down) {
+                    k.cx = x / getWidth();
+                    k.cy = y / getHeight();
+                    return k;
+                }
+            }
+        }
+        return best;
+    }
+
+    private int[] stickDir(Controls.Ctl k, float x, float y) {
+        float cx = cxPx(k), cy = cyPx(k), r = rPx(k);
+        float dx = x - cx, dy = y - cy;
+        float d = (float) Math.hypot(dx, dy);
+        float lim = r * 0.7f;
+        if (d > lim) { dx *= lim / d; dy *= lim / d; }
+        k.knobX = cx + dx;
+        k.knobY = cy + dy;
+        if (d < r * 0.22f) return new int[0];
+        double ang = Math.toDegrees(Math.atan2(-(y - cy), x - cx));
         if (ang < 0) ang += 360;
         int sector = (int) (((ang + 22.5) % 360) / 45);
         switch (sector) {
@@ -321,56 +494,70 @@ final class GameView extends View {
         }
     }
 
-    private boolean inDpad(float x, float y) {
-        return Math.hypot(x - dpadX, y - dpadY) <= dpadR * 1.35f;
+    private void setStick(int pid, int[] keys) {
+        int[] old = stickKeys.get(pid);
+        if (old == null) old = new int[0];
+        boolean changed = false;
+        for (int k : keys) if (!has(old, k)) { press(k); changed = true; }
+        for (int k : old) if (!has(keys, k)) release(k);
+        if (changed) haptic();
+        stickKeys.put(pid, keys);
     }
 
-    private Btn hit(float x, float y) {
-        float slop = 4 * getResources().getDisplayMetrics().density;
-        for (Btn b : buttons) {
-            if (b.round) {
-                if (Math.hypot(x - b.r.centerX(), y - b.r.centerY()) <= b.r.width() / 2f + slop) return b;
-            } else if (x >= b.r.left - slop && x <= b.r.right + slop && y >= b.r.top - slop && y <= b.r.bottom + slop) {
-                return b;
-            }
-        }
-        return null;
-    }
-
-    private void setDpad(int pid, int[] keys) {
-        int[] old = pointerKeys.get(pid);
-        if (old != null) {
-            for (int k : keys) if (!contains(old, k)) press(k);
-            for (int k : old) if (!contains(keys, k)) release(k);
-        } else {
-            for (int k : keys) press(k);
-        }
-        pointerKeys.put(pid, keys);
-    }
-
-    private static boolean contains(int[] a, int v) {
+    private static boolean has(int[] a, int v) {
         for (int x : a) if (x == v) return true;
         return false;
     }
 
+    private void beginControl(Controls.Ctl k, int pid, float x, float y) {
+        owner.put(pid, k);
+        k.down = true;
+        if (k.joystick) {
+            setStick(pid, stickDir(k, x, y));
+            return;
+        }
+        Controls.Func f = Controls.func(k.func);
+        haptic();
+        if (f.special == 1) return;
+        if (f.turbo) {
+            turboOn = true;
+            turboPhase = false;
+            main.removeCallbacks(turboTick);
+            main.post(turboTick);
+            return;
+        }
+        for (int key : f.keys) press(key);
+    }
+
+    private void endControl(Controls.Ctl k, int pid, boolean cancel) {
+        k.down = false;
+        if (k.joystick) {
+            int[] old = stickKeys.get(pid);
+            if (old != null) for (int key : old) release(key);
+            stickKeys.remove(pid);
+            return;
+        }
+        Controls.Func f = Controls.func(k.func);
+        if (f.special == 1) {
+            if (!cancel) listener.onOpenMenu();
+            return;
+        }
+        if (f.turbo) { stopTurbo(); return; }
+        for (int i = f.keys.length - 1; i >= 0; i--) release(f.keys[i]);
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        int act = e.getActionMasked();
-        int ai = e.getActionIndex();
+        if (editMode) return editTouch(e);
+        int act = e.getActionMasked(), ai = e.getActionIndex();
         switch (act) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int pid = e.getPointerId(ai);
                 float x = e.getX(ai), y = e.getY(ai);
-                Btn b = hit(x, y);
-                if (b != null) {
-                    b.down = true;
-                    pointerBtn.put(pid, b);
-                    if (b.key != 0) press(b.key);
-                    else if (b.special == 1) { if (vibrate) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); }
-                } else if (inDpad(x, y)) {
-                    setDpad(pid, dpadKeys(x, y));
-                } else if (gameRect.contains(x, y) && gamePointer < 0) {
+                Controls.Ctl k = hit(x, y);
+                if (k != null && !k.down) beginControl(k, pid, x, y);
+                else if (gamePointer < 0 && gameRect.contains(x, y)) {
                     gamePointer = pid;
                     EventLoop.get().pointer(0, gx(x), gy(y));
                 }
@@ -379,23 +566,28 @@ final class GameView extends View {
             case MotionEvent.ACTION_MOVE:
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int pid = e.getPointerId(i);
-                    float x = e.getX(i), y = e.getY(i);
-                    if (pointerKeys.get(pid) != null) {
-                        setDpad(pid, dpadKeys(x, y));
-                    } else if (pid == gamePointer) {
-                        EventLoop.get().pointer(1, gx(x), gy(y));
-                    }
+                    Controls.Ctl k = owner.get(pid);
+                    if (k != null && k.joystick) setStick(pid, stickDir(k, e.getX(i), e.getY(i)));
+                    else if (pid == gamePointer) EventLoop.get().pointer(1, gx(e.getX(i)), gy(e.getY(i)));
                 }
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
             case MotionEvent.ACTION_CANCEL: {
                 int pid = e.getPointerId(ai);
-                endPointer(pid, e.getX(ai), e.getY(ai), act == MotionEvent.ACTION_CANCEL);
+                Controls.Ctl k = owner.get(pid);
+                if (k != null) {
+                    owner.remove(pid);
+                    endControl(k, pid, act == MotionEvent.ACTION_CANCEL);
+                }
+                if (pid == gamePointer) {
+                    gamePointer = -1;
+                    EventLoop.get().pointer(2, gx(e.getX(ai)), gy(e.getY(ai)));
+                }
                 if (act != MotionEvent.ACTION_POINTER_UP) {
-                    // chốt an toàn: nhả hết
-                    for (int i = pointerKeys.size() - 1; i >= 0; i--) endPointer(pointerKeys.keyAt(i), 0, 0, true);
-                    for (int i = pointerBtn.size() - 1; i >= 0; i--) endPointer(pointerBtn.keyAt(i), 0, 0, true);
+                    for (int i = owner.size() - 1; i >= 0; i--) endControl(owner.valueAt(i), owner.keyAt(i), true);
+                    owner.clear();
+                    gamePointer = -1;
                 }
                 break;
             }
@@ -404,30 +596,73 @@ final class GameView extends View {
         return true;
     }
 
-    private void endPointer(int pid, float x, float y, boolean cancel) {
-        int[] keys = pointerKeys.get(pid);
-        if (keys != null) {
-            for (int k : keys) release(k);
-            pointerKeys.remove(pid);
+    // ---- chế độ chỉnh nút ----
+    private boolean editTouch(MotionEvent e) {
+        int act = e.getActionMasked(), ai = e.getActionIndex();
+        switch (act) {
+            case MotionEvent.ACTION_DOWN: {
+                float x = e.getX(), y = e.getY();
+                Controls.Ctl k = hit(x, y);
+                selected = k;
+                listener.onSelect(k);
+                if (k != null) { dragDx = cxPx(k) - x; dragDy = cyPx(k) - y; }
+                pinchA = e.getPointerId(0);
+                pinchB = -1;
+                break;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (selected != null && pinchB < 0) {
+                    pinchB = e.getPointerId(ai);
+                    pinchStart = spread(e);
+                    pinchSize = selected.size;
+                }
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (selected == null) break;
+                if (pinchB >= 0 && e.findPointerIndex(pinchB) >= 0 && e.findPointerIndex(pinchA) >= 0) {
+                    float s = spread(e);
+                    if (pinchStart > 1) selected.size = clamp(pinchSize * s / pinchStart, 0.05f, 0.6f);
+                } else {
+                    int i = e.findPointerIndex(pinchA);
+                    if (i >= 0) {
+                        selected.cx = clamp((e.getX(i) + dragDx) / getWidth(), 0.02f, 0.98f);
+                        selected.cy = clamp((e.getY(i) + dragDy) / getHeight(), 0.03f, 0.97f);
+                    }
+                }
+                listener.onSelect(selected);
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+                if (e.getPointerId(ai) == pinchB) pinchB = -1;
+                else if (e.getPointerId(ai) == pinchA) { pinchA = pinchB; pinchB = -1; }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                pinchA = pinchB = -1;
+                break;
         }
-        Btn b = pointerBtn.get(pid);
-        if (b != null) {
-            b.down = false;
-            pointerBtn.remove(pid);
-            if (b.key != 0) release(b.key);
-            else if (!cancel && b.special == 1) listener.onOpenMenu();
-            else if (!cancel && b.special == 2) { showKeypad = !showKeypad; relayout(); }
-        }
-        if (pid == gamePointer) {
-            gamePointer = -1;
-            EventLoop.get().pointer(2, gx(x), gy(y));
-        }
+        invalidate();
+        return true;
     }
 
-    private int gx(float x) { return Math.max(0, Math.min(EventLoop.W - 1, (int) ((x - gameRect.left) * EventLoop.W / gameRect.width()))); }
-    private int gy(float y) { return Math.max(0, Math.min(EventLoop.H - 1, (int) ((y - gameRect.top) * EventLoop.H / gameRect.height()))); }
+    private float spread(MotionEvent e) {
+        int a = e.findPointerIndex(pinchA), b = e.findPointerIndex(pinchB);
+        if (a < 0 || b < 0) return 0;
+        return (float) Math.hypot(e.getX(a) - e.getX(b), e.getY(a) - e.getY(b));
+    }
 
-    // ================= bàn phím/tay cầm vật lý =================
+    private static float clamp(float v, float lo, float hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    private int gx(float x) {
+        int w = screen.getWidth();
+        return Math.max(0, Math.min(w - 1, (int) ((x - gameRect.left) * w / gameRect.width())));
+    }
+
+    private int gy(float y) {
+        int h = screen.getHeight();
+        return Math.max(0, Math.min(h - 1, (int) ((y - gameRect.top) * h / gameRect.height())));
+    }
+
+    // ================= bàn phím / tay cầm vật lý =================
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         int k = map(code);
@@ -451,12 +686,13 @@ final class GameView extends View {
             case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_A: return K_LEFT;
             case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_D: return K_RIGHT;
             case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_BUTTON_A:
-            case KeyEvent.KEYCODE_J: return K_FIRE;
+            case KeyEvent.KEYCODE_J: return -5;
             case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_K: case KeyEvent.KEYCODE_SPACE: return K_UP;
-            case KeyEvent.KEYCODE_BUTTON_START: case KeyEvent.KEYCODE_Q: return K_SL;
-            case KeyEvent.KEYCODE_BUTTON_SELECT: case KeyEvent.KEYCODE_E: return K_SR;
-            case KeyEvent.KEYCODE_STAR: return 42;
-            case KeyEvent.KEYCODE_POUND: return 35;
+            case KeyEvent.KEYCODE_BUTTON_START: case KeyEvent.KEYCODE_Q: return -6;
+            case KeyEvent.KEYCODE_BUTTON_SELECT: case KeyEvent.KEYCODE_E: return -7;
+            case KeyEvent.KEYCODE_BUTTON_L1: return 42;
+            case KeyEvent.KEYCODE_BUTTON_R1: return 35;
+            case KeyEvent.KEYCODE_BUTTON_X: return 48;
         }
         if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9) return 48 + code - KeyEvent.KEYCODE_0;
         return 0;

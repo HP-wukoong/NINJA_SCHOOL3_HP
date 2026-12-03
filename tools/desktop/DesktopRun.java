@@ -96,6 +96,8 @@ public class DesktopRun extends Platform {
                         s[1].equals("false") ? (Object) false : (Object) Integer.parseInt(s[1]));
             }
         }
+        String res = System.getProperty("res");
+        if (res != null) { String[] r = res.split("x"); EventLoop.configure(Integer.parseInt(r[0]), Integer.parseInt(r[1])); }
         Launcher.start(p);
         EventLoop ev = EventLoop.get();
         for (String cmd : a[2].split(";")) {
