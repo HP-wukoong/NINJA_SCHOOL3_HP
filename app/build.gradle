@@ -3,7 +3,13 @@ plugins {
 }
 
 def runNo = (System.getenv("GITHUB_RUN_NUMBER") ?: "1") as int
-def ksFile = System.getenv("HP_KEYSTORE") ? file(System.getenv("HP_KEYSTORE")) : null
+// Khóa ký cố định (repo private): keystore/hp.jks. Secret HP_KEYSTORE (nếu có) được ưu tiên.
+def ksProps = new Properties()
+def ksPropFile = rootProject.file("keystore/ks.properties")
+if (ksPropFile.exists()) ksPropFile.withInputStream { ksProps.load(it) }
+def ksFile = System.getenv("HP_KEYSTORE") ? file(System.getenv("HP_KEYSTORE")) : rootProject.file("keystore/hp.jks")
+def ksPass = System.getenv("HP_KS_PASS") ?: ksProps.getProperty("storePassword")
+def ksAlias = System.getenv("HP_KEY_ALIAS") ?: ksProps.getProperty("keyAlias")
 
 android {
     namespace 'vn.hp.ns3'
@@ -21,9 +27,9 @@ android {
         hp {
             if (ksFile != null && ksFile.exists()) {
                 storeFile ksFile
-                storePassword System.getenv("HP_KS_PASS")
-                keyAlias System.getenv("HP_KEY_ALIAS")
-                keyPassword System.getenv("HP_KS_PASS")
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword ksPass
             }
         }
     }
