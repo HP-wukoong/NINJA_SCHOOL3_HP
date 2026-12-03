@@ -38,10 +38,10 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            signingConfig (ksFile != null && ksFile.exists()) ? signingConfigs.hp : signingConfigs.debug
+            signingConfig = ((ksFile != null && ksFile.exists()) ? signingConfigs.hp : signingConfigs.debug)
         }
         debug {
-            if (ksFile != null && ksFile.exists()) signingConfig signingConfigs.hp
+            if (ksFile != null && ksFile.exists()) signingConfig = signingConfigs.hp
         }
     }
 
